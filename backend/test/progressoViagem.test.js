@@ -56,7 +56,7 @@ test('OpenRouteService: le geocodificacao (escolhe a UF certa entre homonimas) e
   const chamadas = [];
   const fetchFalso = async (url, opcoes) => {
     chamadas.push({ url: String(url), opcoes });
-    if (String(url).includes('/geocode/search')) {
+    if (String(url).includes('/pelias/v1/search')) {
       return { ok: true, json: async () => ({ features: [
         { geometry: { coordinates: [-47.9, -15.8] }, properties: { region_a: 'DF' } },
         { geometry: { coordinates: [-49.37, -28.68] }, properties: { region_a: 'SC' } },
@@ -74,6 +74,9 @@ test('OpenRouteService: le geocodificacao (escolhe a UF certa entre homonimas) e
   const corpo = JSON.parse(chamadas.at(-1).opcoes.body);
   assert.deepEqual(corpo.coordinates[0], [-49.37, -28.68], 'ORS usa [lng, lat]');
   assert.ok(chamadas.at(-1).url.includes('driving-hgv'), 'perfil de caminhao');
+  // Enderecos da HeiGIT (o antigo api.openrouteservice.org foi desligado em 11/2026 e responde 410).
+  assert.ok(chamadas[0].url.startsWith('https://api.heigit.org/pelias/v1/search?'), chamadas[0].url);
+  assert.equal(chamadas.at(-1).url, 'https://api.heigit.org/openrouteservice/v2/directions/driving-hgv/geojson');
   // O endpoint /geojson responde application/geo+json: sem aceitar esse tipo o servico real devolve 406 (visto no teste real).
   assert.ok(chamadas.at(-1).opcoes.headers.Accept.includes('application/geo+json'));
 });

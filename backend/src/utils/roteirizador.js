@@ -11,7 +11,11 @@
 // log: a barra e um complemento, nunca pode derrubar o Painel nem o cadastro de frete.
 const db = require('../config/db');
 
-const ORS_BASE = 'https://api.openrouteservice.org';
+// A HeiGIT desligou api.openrouteservice.org em 24/11/2026 (passou a responder 410 Gone): tudo agora fica em
+// api.heigit.org/<servico>/... A mesma chave continua valendo. Ver https://ask.openrouteservice.org/t/7912
+const ORS_BASE = 'https://api.heigit.org';
+const CAMINHO_GEOCODIFICACAO = '/pelias/v1/search';
+const CAMINHO_ROTA_CAMINHAO = '/openrouteservice/v2/directions/driving-hgv/geojson';
 const TIMEOUT_MS = 12000;
 const FATOR_ESTRADA_SIMULADO = 1.25;
 const VELOCIDADE_SIMULADA_KMH = 65;
@@ -70,7 +74,7 @@ async function chamarOrs(caminho, { metodo = 'GET', corpo, fetchFn = fetch } = {
 
 async function geocodificarOrs(cidade, uf, fetchFn) {
   const params = new URLSearchParams({ text: `${cidade}, ${uf}, Brasil`, 'boundary.country': 'BR', size: '5', layers: 'locality,localadmin' });
-  const dados = await chamarOrs(`/geocode/search?${params}`, { fetchFn });
+  const dados = await chamarOrs(`${CAMINHO_GEOCODIFICACAO}?${params}`, { fetchFn });
   const candidatos = (dados.features || []).filter((f) => Array.isArray(f.geometry?.coordinates));
   // Cidades homonimas existem em varias UFs: prefere a da UF informada (region_a = sigla do estado).
   const escolhido = candidatos.find((f) => String(f.properties?.region_a || '').toUpperCase() === String(uf).toUpperCase()) || null;
@@ -80,7 +84,7 @@ async function geocodificarOrs(cidade, uf, fetchFn) {
 }
 
 async function rotaOrs(origem, destino, fetchFn) {
-  const dados = await chamarOrs('/v2/directions/driving-hgv/geojson', {
+  const dados = await chamarOrs(CAMINHO_ROTA_CAMINHAO, {
     metodo: 'POST',
     fetchFn,
     // radiuses -1 = sem limite para "encaixar" o ponto na estrada: o centro da cidade pode estar longe da via.
