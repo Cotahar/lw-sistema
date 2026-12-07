@@ -10,6 +10,7 @@ const { hojeIsoBrasilia, agoraDataHoraIsoBrasilia, somarDiasIso } = require('../
 const { buscarCentroCustoDoVeiculo } = require('../utils/conjuntoHelper');
 const { criarDespesaVinculada, removerDespesaVinculada } = require('../utils/custoVinculadoHelper');
 const { removerAnexosDaEntidade } = require('../utils/anexosHelper');
+const { parearMultas } = require('../utils/multasPares');
 
 const router = express.Router();
 
@@ -27,7 +28,8 @@ function comDiasRestantes(multa) {
 }
 
 const SELECT_LISTA = `
-  SELECT m.*, v.placa AS veiculo_placa, mo.nome AS motorista_nome
+  SELECT m.*, v.placa AS veiculo_placa, mo.nome AS motorista_nome,
+    (SELECT n.id FROM multas n WHERE n.empresa_id = m.empresa_id AND n.renainf_original = m.renainf AND n.id <> m.id LIMIT 1) AS penalidade_id
   FROM multas m
   JOIN veiculos v ON v.id = m.veiculo_id
   LEFT JOIN motoristas mo ON mo.id = m.motorista_id
@@ -45,6 +47,13 @@ router.get('/', requerAcessoModulo('multas', 'Visualizar'), exigirEmpresaEspecif
   res.json(linhas.map(comDiasRestantes));
 }));
 
+// Visao em blocos: cada infracao com a(s) multa(s) por nao identificacao que gerou (ver utils/multasPares.js).
+router.get('/pares', requerAcessoModulo('multas', 'Visualizar'), exigirEmpresaEspecifica, asyncHandler(async (req, res) => {
+  const linhas = db.prepare(`${SELECT_LISTA} WHERE m.empresa_id = ?`).all(req.empresaId).map(comDiasRestantes);
+  const hoje = hojeIsoBrasilia();
+  res.json({ hoje, blocos: parearMultas(linhas, hoje) });
+}));
+
 router.get('/:id', requerAcessoModulo('multas', 'Visualizar'), exigirEmpresaEspecifica, asyncHandler(async (req, res) => {
   const multa = db.prepare(`${SELECT_LISTA} WHERE m.id = ? AND m.empresa_id = ?`).get(req.params.id, req.empresaId);
   if (!multa) throw new ApiError(404, 'Multa nao encontrada.');
@@ -55,7 +64,7 @@ router.post('/', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspecif
   const {
     veiculo_id, motorista_id, orgao_autuador, numero_ait, descricao,
     valor_original, data_infracao, data_notificacao, observacoes,
-    codigo_orgao, codigo_infracao, renainf, local_infracao,
+    codigo_orgao, codigo_infracao, renainf, local_infracao, renainf_original,
   } = req.body;
   if (!veiculo_id || !descricao || !valor_original || !data_notificacao) {
     throw new ApiError(400, 'Preencha veiculo_id, descricao, valor_original e data_notificacao.');
@@ -73,14 +82,15 @@ router.post('/', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspecif
     INSERT INTO multas (
       empresa_id, veiculo_id, motorista_id, orgao_autuador, numero_ait, descricao,
       valor_original, data_infracao, data_notificacao, prazo_indicacao, status, condutor_indicado_em, observacoes, criado_por,
-      codigo_orgao, codigo_infracao, renainf, local_infracao
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      codigo_orgao, codigo_infracao, renainf, local_infracao, renainf_original
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     req.empresaId, veiculo_id, motorista_id || null, orgao_autuador ? orgao_autuador.toUpperCase() : null, numero_ait ? numero_ait.toUpperCase() : null, descricao.toUpperCase(),
     valor_original, data_infracao || null, data_notificacao, prazoIndicacao,
     motorista_id ? 'CondutorIndicado' : 'AguardandoIndicacao', motorista_id ? agoraDataHoraIsoBrasilia() : null,
     observacoes ? observacoes.toUpperCase() : null, req.usuario.id,
     codigo_orgao || null, codigo_infracao || null, renainf || null, local_infracao ? String(local_infracao).toUpperCase() : null,
+    renainf_original ? String(renainf_original).trim() || null : null,
   );
   const multa = db.prepare(`${SELECT_LISTA} WHERE m.id = ?`).get(info.lastInsertRowid);
   registrarAuditoria({ usuarioId: req.usuario.id, empresaId: req.empresaId, tabela: 'multas', registroId: multa.id, acao: 'INSERT', depois: multa });
@@ -91,7 +101,7 @@ router.put('/:id', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspec
   const antes = db.prepare('SELECT * FROM multas WHERE id = ? AND empresa_id = ?').get(req.params.id, req.empresaId);
   if (!antes) throw new ApiError(404, 'Multa nao encontrada.');
 
-  const campos = ['orgao_autuador', 'numero_ait', 'descricao', 'valor_original', 'data_infracao', 'data_notificacao', 'observacoes', 'codigo_orgao', 'codigo_infracao', 'renainf', 'local_infracao'];
+  const campos = ['orgao_autuador', 'numero_ait', 'descricao', 'valor_original', 'data_infracao', 'data_notificacao', 'observacoes', 'codigo_orgao', 'codigo_infracao', 'renainf', 'local_infracao', 'renainf_original'];
   const camposTexto = ['orgao_autuador', 'numero_ait', 'descricao', 'observacoes', 'local_infracao'];
   const sets = [];
   const valores = [];
@@ -105,7 +115,7 @@ router.put('/:id', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspec
   if (req.body.valor_original !== undefined && req.body.valor_original !== antes.valor_original && antes.despesa_fixa_id) {
     throw new ApiError(400, 'Esta multa ja virou custo (despesa e conta a pagar): para mudar o valor, volte o status para Aguardando indicacao e marque de novo.');
   }
-  if (req.body.data_notificacao !== undefined) {
+  if (req.body.data_notificacao !== undefined && req.body.data_notificacao !== antes.data_notificacao) {
     sets.push('prazo_indicacao = ?');
     valores.push(somarDiasIso(req.body.data_notificacao, PRAZO_INDICACAO_DIAS));
   }

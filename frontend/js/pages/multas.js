@@ -8,6 +8,7 @@ import { formatarMoeda, attachMoedaMaskReais, getMoedaValue, attachDataMask, par
 import { ICONE_SUCESSO, ICONE_ATENCAO, ICONE_CRITICO, ICONE_NEUTRO } from '../components/statusIcons.js';
 import { esc } from '../html.js';
 import { criarAnexos } from '../components/anexos.js';
+import { criarBlocosDeMultas } from '../components/multasBlocos.js';
 
 const STATUS_LABEL = {
   AguardandoIndicacao: 'Aguardando indicacao',
@@ -43,7 +44,7 @@ async function buscarMotoristas(termo) {
 }
 
 function badgePrazo(multa) {
-  if (multa.status !== 'AguardandoIndicacao') return '';
+  if (multa.status !== 'AguardandoIndicacao' || multa.penalidade_id) return '';
   const dias = multa.dias_restantes;
   const cor = dias <= 5 ? 'badge-critico' : dias <= 15 ? 'badge-atencao' : 'badge-neutro';
   const texto = dias < 0 ? `${Math.abs(dias)} dia(s) vencido` : dias === 0 ? 'vence hoje' : `${dias} dia(s)`;
@@ -68,6 +69,10 @@ async function montarFormulario(registro, aoSalvar) {
       <div><label class="label">Data da infracao</label><input type="text" name="data_infracao" class="input" /></div>
       <div><label class="label">Data da notificacao *</label><input type="text" name="data_notificacao" class="input" required /></div>
     </div>
+    <div class="grid grid-cols-2 gap-3">
+      <div><label class="label">RENAINF</label><input type="text" name="renainf" class="input" inputmode="numeric" /></div>
+      <div><label class="label">RENAINF da multa original</label><input type="text" name="renainf_original" class="input" inputmode="numeric" placeholder="So na multa por nao identificacao" /></div>
+    </div>
     <div><label class="label">Observacoes</label><textarea name="observacoes" class="input" rows="2"></textarea></div>
     <p class="text-xs text-slate-500">O prazo de 30 dias pra indicar o condutor (Art. 257 par. 8 CTB) e calculado automaticamente a partir da data de notificacao.</p>
     <p class="hidden text-sm text-danger" data-erro></p>
@@ -91,6 +96,8 @@ async function montarFormulario(registro, aoSalvar) {
     form.numero_ait.value = registro.numero_ait || '';
     form.descricao.value = registro.descricao || '';
     form.observacoes.value = registro.observacoes || '';
+    form.renainf.value = registro.renainf || '';
+    form.renainf_original.value = registro.renainf_original || '';
   }
 
   const erro = form.querySelector('[data-erro]');
@@ -112,6 +119,8 @@ async function montarFormulario(registro, aoSalvar) {
         data_infracao: form.data_infracao.value ? parseDataBrParaIso(form.data_infracao.value) : null,
         data_notificacao,
         observacoes: form.observacoes.value || null,
+        renainf: form.renainf.value.trim() || null,
+        renainf_original: form.renainf_original.value.trim() || null,
       });
     } catch (err) {
       erro.textContent = err.message;
@@ -236,6 +245,25 @@ function linhaDetalhe(rotulo, valor) {
   return `<div><dt class="text-xs text-slate-500">${rotulo}</dt><dd class="text-sm text-slate-900">${v}</dd></div>`;
 }
 
+// No detalhe, mostra o par: a penalidade que a infracao gerou, ou a infracao que gerou a penalidade.
+async function mostrarMultasLigadas(destino, registro, gerenciar) {
+  try {
+    const { blocos } = await get('/multas/pares');
+    const bloco = blocos.find((b) => [b.origem, ...b.penalidades].some((m) => m && m.id === registro.id));
+    if (!bloco) return;
+    const outras = [bloco.origem, ...bloco.penalidades].filter((m) => m && m.id !== registro.id);
+    if (!outras.length) return;
+    const titulo = bloco.origem && bloco.origem.id === registro.id ? 'Penalidade por nao identificacao gerada' : 'Infracao que gerou esta penalidade';
+    destino.innerHTML = `<div class="rounded-lg border border-slate-200 px-3 py-2"><p class="text-xs text-slate-500">${titulo}</p>${outras.map((m) => `<button type="button" class="block text-sm font-medium text-accent-fg hover:underline" data-abrir="${m.id}">${esc(m.numero_ait || 'Sem numero')} &middot; ${m.data_infracao ? formatarDataBr(m.data_infracao) : '-'} &middot; ${formatarMoeda(m.valor_original)}</button>`).join('')}</div>`;
+    destino.addEventListener('click', (ev) => {
+      const alvo = ev.target.closest('[data-abrir]');
+      if (alvo) abrirDetalhes(outras.find((m) => m.id === Number(alvo.dataset.abrir)), gerenciar);
+    });
+  } catch {
+    // o par e so um atalho: sem ele o detalhe continua completo
+  }
+}
+
 // Detalhes da multa: dados do auto (como constam na notificacao) + anexos (PDF da notificacao de autuacao/penalidade, fotos).
 function abrirDetalhes(registro, gerenciar) {
   const corpo = document.createElement('div');
@@ -245,7 +273,7 @@ function abrirDetalhes(registro, gerenciar) {
     <dl class="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
       ${linhaDetalhe('Veiculo', esc(registro.veiculo_placa))}
       ${linhaDetalhe('Motorista', registro.condutor_origem === 'DadosAntigos' && registro.motorista_nome ? `<span class="font-semibold text-warning">${esc(registro.motorista_nome)}</span> <span class="badge-atencao ml-1">dados antigos</span>` : esc(registro.motorista_nome))}
-      ${linhaDetalhe('Status', STATUS_LABEL[registro.status] || esc(registro.status))}
+      ${linhaDetalhe('Status', statusHtml(registro))}
       ${linhaDetalhe('Orgao autuador', esc([registro.codigo_orgao, registro.orgao_autuador].filter(Boolean).join(' - ')))}
       ${linhaDetalhe('N. do auto (AIT)', esc(registro.numero_ait))}
       ${linhaDetalhe('Codigo da infracao', codigoInfracao)}
@@ -261,20 +289,43 @@ function abrirDetalhes(registro, gerenciar) {
       ${linhaDetalhe('Local', esc(registro.local_infracao))}
       ${linhaDetalhe('Observacoes', esc(registro.observacoes))}
     </dl>
+    <div data-ligadas></div>
     <div data-anexos></div>
   `;
+  mostrarMultasLigadas(corpo.querySelector('[data-ligadas]'), registro, gerenciar);
   corpo.querySelector('[data-anexos]').appendChild(criarAnexos({ entidadeTipo: 'Multa', entidadeId: registro.id, podeGerenciar: gerenciar }).el);
   abrirModal({ titulo: `Multa - ${registro.veiculo_placa}`, conteudo: corpo, largura: 'max-w-3xl' });
 }
 
-export async function render(container) {
-  container.innerHTML = `
-    <h1 class="mb-1 text-xl font-bold text-slate-900">Multas de Transito</h1>
-    <p class="mb-4 text-sm text-slate-500">Lancamento manual. Prazo de indicacao do condutor calculado automaticamente (30 dias da notificacao); nao indicar a tempo dobra o valor da multa (Art. 257 par. 8 CTB).</p>
-    <div data-tabela></div>
-  `;
-  const gerenciar = podeGerenciar('multas');
+// Acoes de uma multa (as mesmas na lista e nos blocos).
+function acoesDaMulta(r, gerenciar, recarregar) {
+  const acoes = [{ label: 'Detalhes', onClick: (reg) => abrirDetalhes(reg, gerenciar) }];
+  if (!gerenciar) return acoes;
+  if (r.status === 'AguardandoIndicacao' || r.status === 'CondutorIndicado') {
+    acoes.push({ label: 'Indicar condutor', onClick: (reg) => abrirIndicarCondutor(reg, recarregar) });
+  }
+  // a infracao que ja gerou a multa de nao identificacao nao precisa (nem deve) ser dobrada de novo aqui
+  if (r.status === 'AguardandoIndicacao' && !r.penalidade_id && r.exige_indicacao !== 0) {
+    acoes.push({ label: 'Marcar nao indicado', onClick: (reg) => marcarNaoIndicado(reg, recarregar) });
+  }
+  if (r.motorista_nome) {
+    acoes.push({ label: 'Notificacao', onClick: verNotificacao });
+  }
+  if (r.status !== 'Paga' && r.status !== 'Cancelada') {
+    acoes.push({ label: 'Marcar paga', onClick: (reg) => marcarPaga(reg, recarregar) });
+  }
+  return acoes;
+}
 
+function statusHtml(r) {
+  const selo = `<span class="${STATUS_BADGE[r.status] || 'badge-neutro'}">${STATUS_ICONE[r.status] || ''}${STATUS_LABEL[r.status] || r.status}</span>`;
+  if (!r.penalidade_id) return selo;
+  const gerou = `<span class="badge-critico">${ICONE_CRITICO}Gerou nao identificacao</span>`;
+  // "Condutor indicado"/"aguardando" nao vale mais quando a penalidade ja chegou
+  return r.status === 'CondutorIndicado' || r.status === 'AguardandoIndicacao' ? gerou : `${selo} ${gerou}`;
+}
+
+function criarLista(gerenciar) {
   const tabela = criarDataTable({
     colunas: [
       { chave: 'veiculo_placa', titulo: 'Veiculo' },
@@ -284,32 +335,67 @@ export async function render(container) {
       { chave: 'descricao', titulo: 'Infracao', truncar: true },
       { chave: 'valor_original', titulo: 'Valor', render: (r) => formatarMoeda(r.status === 'NaoIndicado' && r.valor_nao_indicacao ? r.valor_nao_indicacao : r.valor_original) },
       { chave: 'prazo_indicacao', titulo: 'Prazo indicacao', render: (r) => `${formatarDataBr(r.prazo_indicacao)}${badgePrazo(r)}` },
-      { chave: 'status', titulo: 'Status', render: (r) => `<span class="${STATUS_BADGE[r.status] || 'badge-neutro'}">${STATUS_ICONE[r.status] || ''}${STATUS_LABEL[r.status] || r.status}</span>` },
+      { chave: 'status', titulo: 'Status', render: statusHtml },
     ],
     buscarDados: () => get('/multas'),
     onNovo: gerenciar ? () => abrirFormulario(null, tabela.recarregar) : undefined,
     onEditar: gerenciar ? (r) => abrirFormulario(r, tabela.recarregar) : undefined,
     onExcluir: gerenciar ? (r) => del(`/multas/${r.id}`) : undefined,
     onExcluirLote: gerenciar ? (ids) => post('/multas/batch-delete', { ids }) : undefined,
-    acoesExtras: (r) => {
-      const acoes = [{ label: 'Detalhes', onClick: (reg) => abrirDetalhes(reg, gerenciar) }];
-      if (!gerenciar) return acoes;
-      if (r.status === 'AguardandoIndicacao' || r.status === 'CondutorIndicado') {
-        acoes.push({ label: 'Indicar condutor', onClick: (reg) => abrirIndicarCondutor(reg, tabela.recarregar) });
-      }
-      if (r.status === 'AguardandoIndicacao') {
-        acoes.push({ label: 'Marcar nao indicado', onClick: (reg) => marcarNaoIndicado(reg, tabela.recarregar) });
-      }
-      if (r.motorista_nome) {
-        acoes.push({ label: 'Notificacao', onClick: verNotificacao });
-      }
-      if (r.status !== 'Paga' && r.status !== 'Cancelada') {
-        acoes.push({ label: 'Marcar paga', onClick: (reg) => marcarPaga(reg, tabela.recarregar) });
-      }
-      return acoes;
-    },
+    acoesExtras: (r) => acoesDaMulta(r, gerenciar, tabela.recarregar),
     tituloNovo: 'Multa',
     vazio: 'Nenhuma multa lancada.',
   });
-  container.querySelector('[data-tabela]').appendChild(tabela.el);
+  return tabela;
+}
+
+function criarBlocos(gerenciar) {
+  const visao = criarBlocosDeMultas({
+    acoes: (r) => {
+      const recarregar = () => visao.recarregar();
+      const acoes = acoesDaMulta(r, gerenciar, recarregar);
+      if (gerenciar) acoes.push({ label: 'Editar', onClick: (reg) => abrirFormulario(reg, recarregar) });
+      return acoes;
+    },
+  });
+  return visao;
+}
+
+const CHAVE_VISAO = 'frottex_multas_visao';
+
+export async function render(container) {
+  const gerenciar = podeGerenciar('multas');
+  container.innerHTML = `
+    <h1 class="mb-1 text-xl font-bold text-slate-900">Multas de Transito</h1>
+    <p class="mb-4 text-sm text-slate-500">Prazo de indicacao do condutor: o da notificacao (ou 30 dias dela, no lancamento manual). Sem indicar a tempo, vem uma segunda multa, por nao identificacao do condutor, no dobro do valor (Art. 257 par. 8 CTB).</p>
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex gap-2" role="group" aria-label="Forma de ver">
+        <button type="button" data-visao="blocos">Em blocos</button>
+        <button type="button" data-visao="lista">Lista</button>
+      </div>
+      ${gerenciar ? '<button type="button" class="btn-primary btn-sm" data-nova>+ Multa</button>' : ''}
+    </div>
+    <div data-conteudo></div>
+  `;
+  const conteudo = container.querySelector('[data-conteudo]');
+  const nova = container.querySelector('[data-nova]');
+  let atual = null;
+
+  function mostrar(qual) {
+    try { localStorage.setItem(CHAVE_VISAO, qual); } catch { /* sem armazenamento: so nao lembra a escolha */ }
+    container.querySelectorAll('[data-visao]').forEach((b) => {
+      b.className = `${b.dataset.visao === qual ? 'btn-primary' : 'btn-secondary'} btn-sm`;
+      b.setAttribute('aria-pressed', b.dataset.visao === qual);
+    });
+    atual = qual === 'lista' ? criarLista(gerenciar) : criarBlocos(gerenciar);
+    conteudo.replaceChildren(atual.el);
+    // a lista ja tem o proprio botao de nova multa
+    if (nova) nova.classList.toggle('hidden', qual === 'lista');
+  }
+
+  container.querySelectorAll('[data-visao]').forEach((b) => b.addEventListener('click', () => mostrar(b.dataset.visao)));
+  if (nova) nova.addEventListener('click', () => abrirFormulario(null, () => atual.recarregar()));
+  let inicial = 'blocos';
+  try { if (localStorage.getItem(CHAVE_VISAO) === 'lista') inicial = 'lista'; } catch { /* padrao */ }
+  mostrar(inicial);
 }

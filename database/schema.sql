@@ -1033,8 +1033,11 @@ CREATE TABLE multas (
     renainf                 TEXT,
     local_infracao          TEXT,
     condutor_origem         TEXT,     -- NULL = normal; 'DadosAntigos' = motorista sugerido por registros fora do Frottex
-    condutor_fonte          TEXT      -- de onde saiu e o grau de confianca
+    condutor_fonte          TEXT,     -- de onde saiu e o grau de confianca
+    renainf_original        TEXT,     -- so na multa por nao identificacao (5002-0): renainf da infracao que a gerou
+    exige_indicacao         INTEGER NOT NULL DEFAULT 1  -- 0 = a notificacao nao pede identificacao do condutor
 );
+CREATE INDEX idx_multas_renainf_original ON multas(empresa_id, renainf_original) WHERE renainf_original IS NOT NULL;
 CREATE INDEX idx_multas_veiculo ON multas(veiculo_id);
 CREATE INDEX idx_multas_prazo ON multas(prazo_indicacao) WHERE status = 'AguardandoIndicacao';
 
