@@ -199,22 +199,6 @@ async function desfazerIndicacao(registro, recarregar) {
   }
 }
 
-async function marcarNaoIndicado(registro, recarregar) {
-  const ok = await confirmarAcao({
-    titulo: 'Marcar como nao indicado',
-    mensagem: `O prazo pra indicar o condutor desta multa (${esc(registro.veiculo_placa)}) vai ser marcado como vencido. O valor dobra automaticamente (Art. 257 par. 8 CTB): de ${formatarMoeda(registro.valor_original)} para ${formatarMoeda(registro.valor_original * 2)}. Como a empresa passa a pagar, o valor entra como <strong>custo da placa</strong> (DRE) e cria uma <strong>conta a pagar</strong>. <br><br><strong>Atencao:</strong> se a penalidade por nao identificacao chega como outra multa (como as importadas do Senatran), NAO use esta opcao, para o custo nao contar duas vezes: marque a infracao e a penalidade como pagas. Confirma?`,
-    textoConfirmar: 'Confirmar',
-  });
-  if (!ok) return;
-  try {
-    await post(`/multas/${registro.id}/status`, { status: 'NaoIndicado' });
-    mostrarToast('Multa marcada como nao indicada.');
-    recarregar();
-  } catch (err) {
-    mostrarErro(err);
-  }
-}
-
 async function marcarPaga(registro, recarregar) {
   const ok = await confirmarAcao({ titulo: 'Marcar como paga', mensagem: `Confirma que a multa do veiculo ${esc(registro.veiculo_placa)} foi paga pela empresa? Ela entra como <strong>custo da placa</strong> (DRE) e gera uma <strong>conta a pagar</strong> para registrar o pagamento (se ainda nao existir).`, textoConfirmar: 'Confirmar' });
   if (!ok) return;
@@ -315,10 +299,6 @@ function acoesDaMulta(r, gerenciar, recarregar) {
   }
   if (r.status === 'CondutorIndicado') {
     acoes.push({ label: 'Desfazer indicacao', onClick: (reg) => desfazerIndicacao(reg, recarregar) });
-  }
-  // a infracao que ja gerou a multa de nao identificacao nao precisa (nem deve) ser dobrada de novo aqui
-  if (r.status === 'AguardandoIndicacao' && !r.penalidade_id && r.exige_indicacao !== 0) {
-    acoes.push({ label: 'Marcar nao indicado', onClick: (reg) => marcarNaoIndicado(reg, recarregar) });
   }
   if (r.motorista_nome) {
     acoes.push({ label: 'Notificacao', onClick: verNotificacao });

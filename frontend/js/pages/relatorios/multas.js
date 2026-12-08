@@ -94,7 +94,7 @@ function valorDoGrupo(r, agruparPor) {
 export async function render(container) {
   container.innerHTML = `
     <h1 class="mb-1 text-xl font-bold text-slate-900">Multas por Motorista/Veiculo</h1>
-    <p class="mb-4 text-sm text-slate-500">Quem esta acumulando multas, quanto isso custou e o que esta com prazo de indicacao vencido ou sem motorista.</p>
+    <p class="mb-4 text-sm text-slate-500">Quem esta acumulando multas, quanto isso custou, quanto veio por nao identificacao do condutor e o que esta sem motorista.</p>
     <div class="card mb-4 grid grid-cols-2 gap-3 p-4 lg:grid-cols-4">
       <div><label class="label">Veiculo</label><div data-filtro-veiculo></div></div>
       <div><label class="label">Conjunto</label><div data-filtro-conjunto></div></div>
@@ -196,12 +196,12 @@ export async function render(container) {
   const somaValor = (dados) => dados.reduce((t, r) => t + r.valor_efetivo, 0);
 
   function renderResumo(dados) {
-    const vencidas = dados.filter((r) => r.status === 'AguardandoIndicacao' && r.dias_restantes !== null && r.dias_restantes < 0);
+    const penalidades = dados.filter((r) => r.codigo_infracao === '5002-0');
     const semMotorista = dados.filter((r) => !r.motorista_id);
     resumoEl.innerHTML = `
       <div class="card p-4"><p class="text-xs font-medium uppercase text-slate-500">Total em multas</p><p class="mt-1 text-2xl font-bold text-danger">${formatarMoeda(somaValor(dados))}</p></div>
       <div class="card p-4"><p class="text-xs font-medium uppercase text-slate-500">Quantidade</p><p class="mt-1 text-2xl font-bold text-slate-900">${dados.length}</p></div>
-      <div class="card p-4"><p class="text-xs font-medium uppercase text-slate-500">Prazo de indicacao vencido</p><p class="mt-1 text-2xl font-bold ${vencidas.length ? 'text-warning' : 'text-slate-900'}">${vencidas.length}</p><p class="text-xs text-slate-500">${formatarMoeda(somaValor(vencidas))}</p></div>
+      <div class="card p-4"><p class="text-xs font-medium uppercase text-slate-500">Por nao identificacao</p><p class="mt-1 text-2xl font-bold ${penalidades.length ? 'text-danger' : 'text-slate-900'}">${formatarMoeda(somaValor(penalidades))}</p><p class="text-xs text-slate-500">${penalidades.length} multa(s)</p></div>
       <div class="card p-4"><p class="text-xs font-medium uppercase text-slate-500">Sem motorista</p><p class="mt-1 text-2xl font-bold ${semMotorista.length ? 'text-warning' : 'text-slate-900'}">${semMotorista.length}</p><p class="text-xs text-slate-500">${formatarMoeda(somaValor(semMotorista))}</p></div>
     `;
   }
