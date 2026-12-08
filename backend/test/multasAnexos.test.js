@@ -125,6 +125,8 @@ test('relatorio de multas: filtros novos (status multiplo, sem motorista, prazo 
   const dobrada = await nova({ data_infracao: '2026-04-05', data_notificacao: '2026-04-10' });
   db.prepare("UPDATE multas SET status = 'NaoIndicado', valor_nao_indicacao = 20000 WHERE id = ?").run(dobrada);
   const comAnexo = await nova({ data_infracao: '2026-05-05', data_notificacao: '2026-05-10', motorista_id: motorista.body.id });
+  // informar o motorista nao e indicar: a indicacao enviada se registra a parte
+  assert.equal((await api2().post(`/api/multas/${comAnexo}/indicar-condutor`).send({ motorista_id: motorista.body.id })).status, 200);
   await api2().post('/api/anexos').field('entidade_tipo', 'Multa').field('entidade_id', String(comAnexo)).attach('arquivo', PDF, { filename: 'n.pdf', contentType: 'application/pdf' });
 
   const ids = async (qs) => (await api2().get(`/api/relatorios/multas${qs}`)).body.map((r) => r.id).sort((a, b) => a - b);

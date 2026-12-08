@@ -68,33 +68,61 @@ test('penalidade cuja infracao nao esta no sistema vira bloco proprio "sem_orige
   assert.equal(b.origem.id, origem.id);
 });
 
-test('situacoes sem penalidade: prazo aberto, indicado com prazo aberto, vencido, indicado e vencido, nao pede indicacao, cancelada', async () => {
-  const aberta = await criar(); prazo(aberta.id, 5);
-  const indicadaAberta = await criar({ motorista_id: motoristaId }); prazo(indicadaAberta.id, 10);
-  const vencida = await criar(); prazo(vencida.id, -3);
-  const indicadaVencida = await criar({ motorista_id: motoristaId }); prazo(indicadaVencida.id, -3);
+test('informar o motorista NAO e indicar: a multa fica em aberto e a penalidade e esperada; so a indicacao registrada tira', async () => {
+  const comMotorista = await criar({ motorista_id: motoristaId });
+  assert.equal(comMotorista.status, 'AguardandoIndicacao', 'cadastrar com motorista nao marca como indicado');
+  assert.equal(comMotorista.condutor_indicado_em, null);
+  prazo(comMotorista.id, 5);
+  let b = await blocoDe(comMotorista.id);
+  assert.equal(b.situacao, 'a_chegar');
+  assert.equal(b.previsao_chegada, emDias(26), 'cerca de 3 semanas depois do prazo');
+  assert.equal(b.estimativa_penalidade, 26032);
+
+  const semMotorista = await criar(); prazo(semMotorista.id, 5);
+  const definir = await admin().post('/api/multas/' + semMotorista.id + '/motorista').send({ motorista_id: motoristaId });
+  assert.equal(definir.status, 200, JSON.stringify(definir.body));
+  assert.equal(definir.body.motorista_nome, 'MOTORISTA PAR');
+  assert.equal(definir.body.status, 'AguardandoIndicacao');
+  const limpar = await admin().post('/api/multas/' + semMotorista.id + '/motorista').send({ motorista_id: null });
+  assert.equal(limpar.body.motorista_id, null);
+  assert.equal((await admin().post('/api/multas/' + semMotorista.id + '/motorista').send({ motorista_id: 999999 })).status, 400);
+
+  const editado = await admin().put('/api/multas/' + semMotorista.id).send({ motorista_id: motoristaId });
+  assert.equal(editado.status, 200, JSON.stringify(editado.body));
+  assert.equal(editado.body.motorista_id, motoristaId, 'o formulario de edicao grava o motorista');
+
+  const indicar = await admin().post('/api/multas/' + comMotorista.id + '/indicar-condutor').send({ motorista_id: motoristaId });
+  assert.equal(indicar.body.status, 'CondutorIndicado');
+  b = await blocoDe(comMotorista.id);
+  assert.equal(b.situacao, 'indicada');
+  assert.equal(b.estimativa_penalidade, null);
+  await admin().post('/api/multas/' + comMotorista.id + '/status').send({ status: 'AguardandoIndicacao' });
+  assert.equal((await blocoDe(comMotorista.id)).situacao, 'a_chegar', 'desfazer a indicacao volta a esperar a penalidade');
+});
+
+test('situacoes sem penalidade: vai chegar, ja devia ter chegado, nao gera, cancelada; paga continua esperando', async () => {
+  db.prepare('DELETE FROM multas WHERE empresa_id = (SELECT empresa_id FROM veiculos WHERE id = ?)').run(veiculoId);
+  const longe = await criar(); prazo(longe.id, 40);
+  const perto = await criar(); prazo(perto.id, 2);
+  const vencidaRecente = await criar(); prazo(vencidaRecente.id, -45);
+  const antiga = await criar(); prazo(antiga.id, -46);
   const semIndicacao = await criar(); prazo(semIndicacao.id, 5); db.prepare('UPDATE multas SET exige_indicacao = 0 WHERE id = ?').run(semIndicacao.id);
   const cancelada = await criar(); db.prepare("UPDATE multas SET status = 'Cancelada' WHERE id = ?").run(cancelada.id);
-  const vencendoHoje = await criar(); prazo(vencendoHoje.id, 0);
+  const paga = await criar(); prazo(paga.id, 10); db.prepare("UPDATE multas SET status = 'Paga' WHERE id = ?").run(paga.id);
 
-  const por = async (m) => blocoDe(m.id);
-  let b = await por(aberta);
-  assert.equal(b.situacao, 'prazo_aberto'); assert.equal(b.dias_restantes, 5); assert.equal(b.estimativa_penalidade, 26032, 'dobro da infracao');
-  b = await por(indicadaAberta);
-  assert.equal(b.situacao, 'indicado_prazo_aberto'); assert.equal(b.dias_restantes, 10);
-  b = await por(vencida);
-  assert.equal(b.situacao, 'prazo_vencido'); assert.equal(b.dias_restantes, null); assert.equal(b.estimativa_penalidade, 26032);
-  b = await por(indicadaVencida);
-  assert.equal(b.situacao, 'indicado'); assert.equal(b.estimativa_penalidade, null);
-  b = await por(semIndicacao);
-  assert.equal(b.situacao, 'sem_indicacao'); assert.equal(b.estimativa_penalidade, null);
-  assert.equal((await por(cancelada)).situacao, 'cancelada');
-  b = await por(vencendoHoje);
-  assert.equal(b.situacao, 'prazo_aberto'); assert.equal(b.dias_restantes, 0);
+  const sit = async (m) => (await blocoDe(m.id)).situacao;
+  assert.equal(await sit(longe), 'a_chegar');
+  assert.equal(await sit(vencidaRecente), 'a_chegar');
+  assert.equal(await sit(antiga), 'atrasada');
+  assert.equal((await blocoDe(antiga.id)).estimativa_penalidade, 26032);
+  assert.equal(await sit(semIndicacao), 'sem_indicacao');
+  assert.equal((await blocoDe(semIndicacao.id)).estimativa_penalidade, null);
+  assert.equal(await sit(cancelada), 'cancelada');
+  assert.equal(await sit(paga), 'a_chegar', 'pagar a infracao nao evita a penalidade');
 
-  // ordem: os prazos abertos vem primeiro, o mais proximo antes
-  const abertos = (await blocos()).slice(0, 3).map((x) => x.origem.id);
-  assert.deepEqual(abertos, [vencendoHoje.id, aberta.id, indicadaAberta.id]);
+  // ordem: as que vao chegar primeiro, pela previsao mais proxima
+  const primeiras = (await blocos()).slice(0, 4).map((x) => x.origem.id);
+  assert.deepEqual(primeiras, [vencidaRecente.id, perto.id, paga.id, longe.id]);
 });
 
 test('nao pareia com multa de outra empresa', async () => {

@@ -5,21 +5,21 @@ import { abrirModal, fecharModal, confirmarAcao } from '../components/modal.js';
 import { mostrarToast, mostrarErro } from '../components/toast.js';
 import { formatarMoeda, attachMoedaMaskReais, getMoedaValue, attachDataMask, parseDataBrParaIso, formatarDataBr, attachUppercaseInput } from '../masks.js';
 
-import { ICONE_SUCESSO, ICONE_ATENCAO, ICONE_CRITICO, ICONE_NEUTRO } from '../components/statusIcons.js';
+import { ICONE_SUCESSO, ICONE_CRITICO, ICONE_NEUTRO } from '../components/statusIcons.js';
 import { esc } from '../html.js';
 import { criarAnexos } from '../components/anexos.js';
 import { criarBlocosDeMultas } from '../components/multasBlocos.js';
 
 const STATUS_LABEL = {
-  AguardandoIndicacao: 'Aguardando indicacao',
-  CondutorIndicado: 'Condutor indicado',
+  AguardandoIndicacao: 'Em aberto',
+  CondutorIndicado: 'Indicacao enviada',
   NaoIndicado: 'Nao indicado (dobrou)',
   Paga: 'Paga',
   Recorrida: 'Recorrida',
   Cancelada: 'Cancelada',
 };
 const STATUS_BADGE = {
-  AguardandoIndicacao: 'badge-atencao',
+  AguardandoIndicacao: 'badge-neutro',
   CondutorIndicado: 'badge-neutro',
   NaoIndicado: 'badge-critico',
   Paga: 'badge-sucesso',
@@ -27,7 +27,7 @@ const STATUS_BADGE = {
   Cancelada: 'badge-neutro',
 };
 const STATUS_ICONE = {
-  AguardandoIndicacao: ICONE_ATENCAO,
+  AguardandoIndicacao: ICONE_NEUTRO,
   CondutorIndicado: ICONE_NEUTRO,
   NaoIndicado: ICONE_CRITICO,
   Paga: ICONE_SUCESSO,
@@ -41,14 +41,6 @@ async function buscarVeiculos(termo) {
 
 async function buscarMotoristas(termo) {
   return (await get(`/motoristas${termo ? `?search=${encodeURIComponent(termo)}` : ''}`)).map((m) => ({ value: m.id, label: m.nome }));
-}
-
-function badgePrazo(multa) {
-  if (multa.status !== 'AguardandoIndicacao' || multa.penalidade_id) return '';
-  const dias = multa.dias_restantes;
-  const cor = dias <= 5 ? 'badge-critico' : dias <= 15 ? 'badge-atencao' : 'badge-neutro';
-  const texto = dias < 0 ? `${Math.abs(dias)} dia(s) vencido` : dias === 0 ? 'vence hoje' : `${dias} dia(s)`;
-  return `<span class="${cor} ml-1">${texto}</span>`;
 }
 
 async function montarFormulario(registro, aoSalvar) {
@@ -141,18 +133,21 @@ async function abrirFormulario(registro, recarregar) {
   abrirModal({ titulo: registro ? 'Editar multa' : 'Nova multa', conteudo: form, largura: 'max-w-2xl' });
 }
 
-async function abrirIndicarCondutor(registro, recarregar) {
+// indicacao = false: so define QUEM levou a multa (nao muda o status). indicacao = true: registra que a indicacao foi enviada.
+async function abrirMotorista(registro, recarregar, { indicacao = false } = {}) {
+  const titulo = indicacao ? 'Registrar indicacao enviada' : 'Definir motorista';
   const corpo = document.createElement('div');
   corpo.className = 'space-y-4';
   corpo.innerHTML = `
     <div><label class="label">Motorista *</label><div data-motorista></div></div>
     <p class="hidden text-xs text-slate-500" data-sugestao></p>
     <p class="hidden text-sm text-danger" data-erro></p>
-    <div class="flex justify-end gap-2 pt-2"><button type="button" class="btn-primary" data-salvar>Indicar condutor</button></div>
+    <p class="text-xs text-slate-500">${indicacao ? 'Use so quando a indicacao do condutor foi enviada ao orgao: a multa deixa de esperar a penalidade por nao identificacao.' : 'Quem levou a multa. Nao registra indicacao ao orgao.'}</p>
+    <div class="flex justify-end gap-2 pt-2"><button type="button" class="btn-primary" data-salvar>${titulo}</button></div>
   `;
   const motoristaSelect = criarSearchableSelect({ buscar: buscarMotoristas, placeholder: 'Pesquisar motorista...', valorInicial: registro.motorista_id ?? null, labelInicial: registro.motorista_nome || '' });
   corpo.querySelector('[data-motorista]').appendChild(motoristaSelect.el);
-  const overlay = abrirModal({ titulo: `Indicar condutor - ${registro.veiculo_placa}`, conteudo: corpo });
+  const overlay = abrirModal({ titulo: `${titulo} - ${registro.veiculo_placa}`, conteudo: corpo });
 
   // Sugestao inteligente (nunca um filtro rigido): so um motorista por placa
   // a cada periodo, entao a viagem que cobria a data da infracao ja diz quem
@@ -181,9 +176,9 @@ async function abrirIndicarCondutor(registro, recarregar) {
     const motorista_id = motoristaSelect.getValue();
     if (!motorista_id) { erroEl.textContent = 'Selecione o motorista.'; erroEl.classList.remove('hidden'); return; }
     try {
-      await post(`/multas/${registro.id}/indicar-condutor`, { motorista_id });
+      await post(`/multas/${registro.id}/${indicacao ? 'indicar-condutor' : 'motorista'}`, { motorista_id });
       fecharModal();
-      mostrarToast('Condutor indicado.');
+      mostrarToast(indicacao ? 'Indicacao registrada.' : 'Motorista definido.');
       recarregar();
     } catch (err) {
       erroEl.textContent = err.message;
@@ -192,10 +187,22 @@ async function abrirIndicarCondutor(registro, recarregar) {
   });
 }
 
+async function desfazerIndicacao(registro, recarregar) {
+  const ok = await confirmarAcao({ titulo: 'Desfazer indicacao', mensagem: `A multa do veiculo ${esc(registro.veiculo_placa)} volta a ficar em aberto (o motorista continua). Confirma?`, textoConfirmar: 'Desfazer', perigo: false });
+  if (!ok) return;
+  try {
+    await post(`/multas/${registro.id}/status`, { status: 'AguardandoIndicacao' });
+    mostrarToast('Indicacao desfeita.');
+    recarregar();
+  } catch (err) {
+    mostrarErro(err);
+  }
+}
+
 async function marcarNaoIndicado(registro, recarregar) {
   const ok = await confirmarAcao({
     titulo: 'Marcar como nao indicado',
-    mensagem: `O prazo pra indicar o condutor desta multa (${esc(registro.veiculo_placa)}) vai ser marcado como vencido. O valor dobra automaticamente (Art. 257 par. 8 CTB): de ${formatarMoeda(registro.valor_original)} para ${formatarMoeda(registro.valor_original * 2)}. Como a empresa passa a pagar, o valor entra como <strong>custo da placa</strong> (DRE) e cria uma <strong>conta a pagar</strong>. Confirma?`,
+    mensagem: `O prazo pra indicar o condutor desta multa (${esc(registro.veiculo_placa)}) vai ser marcado como vencido. O valor dobra automaticamente (Art. 257 par. 8 CTB): de ${formatarMoeda(registro.valor_original)} para ${formatarMoeda(registro.valor_original * 2)}. Como a empresa passa a pagar, o valor entra como <strong>custo da placa</strong> (DRE) e cria uma <strong>conta a pagar</strong>. <br><br><strong>Atencao:</strong> se a penalidade por nao identificacao chega como outra multa (como as importadas do Senatran), NAO use esta opcao, para o custo nao contar duas vezes: marque a infracao e a penalidade como pagas. Confirma?`,
     textoConfirmar: 'Confirmar',
   });
   if (!ok) return;
@@ -280,10 +287,10 @@ function abrirDetalhes(registro, gerenciar) {
       ${linhaDetalhe('RENAINF', esc(registro.renainf))}
       ${linhaDetalhe('Data da infracao', registro.data_infracao ? formatarDataBr(registro.data_infracao) : null)}
       ${linhaDetalhe('Data da notificacao', formatarDataBr(registro.data_notificacao))}
-      ${linhaDetalhe('Prazo p/ indicar condutor', formatarDataBr(registro.prazo_indicacao))}
+      ${linhaDetalhe('Prazo da notificacao', formatarDataBr(registro.prazo_indicacao))}
       ${linhaDetalhe('Valor', formatarMoeda(registro.status === 'NaoIndicado' && registro.valor_nao_indicacao ? registro.valor_nao_indicacao : registro.valor_original))}
     </dl>
-    ${registro.condutor_origem === 'DadosAntigos' && registro.motorista_nome ? `<div class="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-sm text-warning-text"><strong>Motorista sugerido por dados antigos</strong> (nao veio de viagem do Frottex): ${esc(registro.condutor_fonte || '')}<br><span class="text-xs">Confira e use "Indicar condutor" para confirmar - a marca some ao confirmar.</span></div>` : ''}
+    ${registro.condutor_origem === 'DadosAntigos' && registro.motorista_nome ? `<div class="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-sm text-warning-text"><strong>Motorista sugerido por dados antigos</strong> (nao veio de viagem do Frottex): ${esc(registro.condutor_fonte || '')}<br><span class="text-xs">Confira e use "Definir motorista" para confirmar - a marca some ao confirmar.</span></div>` : ''}
     <dl class="space-y-3">
       ${linhaDetalhe('Infracao', esc(registro.descricao))}
       ${linhaDetalhe('Local', esc(registro.local_infracao))}
@@ -301,8 +308,13 @@ function abrirDetalhes(registro, gerenciar) {
 function acoesDaMulta(r, gerenciar, recarregar) {
   const acoes = [{ label: 'Detalhes', onClick: (reg) => abrirDetalhes(reg, gerenciar) }];
   if (!gerenciar) return acoes;
-  if (r.status === 'AguardandoIndicacao' || r.status === 'CondutorIndicado') {
-    acoes.push({ label: 'Indicar condutor', onClick: (reg) => abrirIndicarCondutor(reg, recarregar) });
+  acoes.push({ label: 'Definir motorista', onClick: (reg) => abrirMotorista(reg, recarregar) });
+  const ehPenalidade = r.codigo_infracao === '5002-0' || Boolean(r.renainf_original);
+  if (r.status === 'AguardandoIndicacao' && !ehPenalidade && !r.penalidade_id && r.exige_indicacao !== 0) {
+    acoes.push({ label: 'Registrar indicacao enviada', onClick: (reg) => abrirMotorista(reg, recarregar, { indicacao: true }) });
+  }
+  if (r.status === 'CondutorIndicado') {
+    acoes.push({ label: 'Desfazer indicacao', onClick: (reg) => desfazerIndicacao(reg, recarregar) });
   }
   // a infracao que ja gerou a multa de nao identificacao nao precisa (nem deve) ser dobrada de novo aqui
   if (r.status === 'AguardandoIndicacao' && !r.penalidade_id && r.exige_indicacao !== 0) {
@@ -318,7 +330,9 @@ function acoesDaMulta(r, gerenciar, recarregar) {
 }
 
 function statusHtml(r) {
-  const selo = `<span class="${STATUS_BADGE[r.status] || 'badge-neutro'}">${STATUS_ICONE[r.status] || ''}${STATUS_LABEL[r.status] || r.status}</span>`;
+  // a propria multa por nao identificacao ja nasce "aplicada a empresa"
+  const rotulo = r.codigo_infracao === '5002-0' && r.status === 'NaoIndicado' ? 'Penalidade aplicada' : (STATUS_LABEL[r.status] || r.status);
+  const selo = `<span class="${STATUS_BADGE[r.status] || 'badge-neutro'}">${STATUS_ICONE[r.status] || ''}${rotulo}</span>`;
   if (!r.penalidade_id) return selo;
   const gerou = `<span class="badge-critico">${ICONE_CRITICO}Gerou nao identificacao</span>`;
   // "Condutor indicado"/"aguardando" nao vale mais quando a penalidade ja chegou
@@ -334,7 +348,7 @@ function criarLista(gerenciar) {
         : esc(r.motorista_nome || '-')) },
       { chave: 'descricao', titulo: 'Infracao', truncar: true },
       { chave: 'valor_original', titulo: 'Valor', render: (r) => formatarMoeda(r.status === 'NaoIndicado' && r.valor_nao_indicacao ? r.valor_nao_indicacao : r.valor_original) },
-      { chave: 'prazo_indicacao', titulo: 'Prazo indicacao', render: (r) => `${formatarDataBr(r.prazo_indicacao)}${badgePrazo(r)}` },
+      { chave: 'prazo_indicacao', titulo: 'Prazo notificacao', render: (r) => formatarDataBr(r.prazo_indicacao) },
       { chave: 'status', titulo: 'Status', render: statusHtml },
     ],
     buscarDados: () => get('/multas'),
@@ -367,7 +381,7 @@ export async function render(container) {
   const gerenciar = podeGerenciar('multas');
   container.innerHTML = `
     <h1 class="mb-1 text-xl font-bold text-slate-900">Multas de Transito</h1>
-    <p class="mb-4 text-sm text-slate-500">Prazo de indicacao do condutor: o da notificacao (ou 30 dias dela, no lancamento manual). Sem indicar a tempo, vem uma segunda multa, por nao identificacao do condutor, no dobro do valor (Art. 257 par. 8 CTB).</p>
+    <p class="mb-4 text-sm text-slate-500">O motorista e quem levou a multa. Sem indicacao do condutor ao orgao, cada infracao que pede identificacao gera uma segunda multa, no dobro do valor, que costuma chegar cerca de 3 semanas depois do prazo da notificacao.</p>
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
       <div class="flex gap-2" role="group" aria-label="Forma de ver">
         <button type="button" data-visao="blocos">Em blocos</button>

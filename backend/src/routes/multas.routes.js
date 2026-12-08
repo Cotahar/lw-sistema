@@ -6,7 +6,7 @@ const { requerAcessoModulo } = require('../middleware/auth');
 const { exigirEmpresaEspecifica } = require('../middleware/empresa');
 const { registrarAuditoria } = require('../utils/audit');
 const { withTransaction } = require('../utils/transaction');
-const { hojeIsoBrasilia, agoraDataHoraIsoBrasilia, somarDiasIso } = require('../utils/dataHora');
+const { hojeIsoBrasilia, somarDiasIso } = require('../utils/dataHora');
 const { buscarCentroCustoDoVeiculo } = require('../utils/conjuntoHelper');
 const { criarDespesaVinculada, removerDespesaVinculada } = require('../utils/custoVinculadoHelper');
 const { removerAnexosDaEntidade } = require('../utils/anexosHelper');
@@ -21,6 +21,14 @@ function diasRestantes(prazoIso) {
   const hoje = new Date(`${hojeIsoBrasilia()}T00:00:00Z`);
   const prazo = new Date(`${prazoIso}T00:00:00Z`);
   return Math.round((prazo - hoje) / 86400000);
+}
+
+// null/'' limpa o motorista; qualquer outro valor precisa ser um motorista da empresa.
+function validarMotorista(req, motoristaId) {
+  if (motoristaId === null || motoristaId === '' || motoristaId === undefined) return null;
+  const m = db.prepare('SELECT id FROM motoristas WHERE id = ? AND empresa_id = ?').get(motoristaId, req.empresaId);
+  if (!m) throw new ApiError(400, 'Motorista nao encontrado nesta empresa.');
+  return m.id;
 }
 
 function comDiasRestantes(multa) {
@@ -87,7 +95,8 @@ router.post('/', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspecif
   `).run(
     req.empresaId, veiculo_id, motorista_id || null, orgao_autuador ? orgao_autuador.toUpperCase() : null, numero_ait ? numero_ait.toUpperCase() : null, descricao.toUpperCase(),
     valor_original, data_infracao || null, data_notificacao, prazoIndicacao,
-    motorista_id ? 'CondutorIndicado' : 'AguardandoIndicacao', motorista_id ? agoraDataHoraIsoBrasilia() : null,
+    // informar o motorista (quem levou a multa) NAO e indicar o condutor ao orgao: isso so em /:id/indicar-condutor
+    'AguardandoIndicacao', null,
     observacoes ? observacoes.toUpperCase() : null, req.usuario.id,
     codigo_orgao || null, codigo_infracao || null, renainf || null, local_infracao ? String(local_infracao).toUpperCase() : null,
     renainf_original ? String(renainf_original).trim() || null : null,
@@ -111,6 +120,15 @@ router.put('/:id', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspec
       valores.push(camposTexto.includes(campo) && req.body[campo] ? String(req.body[campo]).toUpperCase() : req.body[campo]);
     }
   }
+  if (req.body.motorista_id !== undefined) {
+    const motoristaId = validarMotorista(req, req.body.motorista_id);
+    if (motoristaId !== antes.motorista_id) {
+      sets.push('motorista_id = ?', 'condutor_origem = NULL', 'condutor_fonte = NULL');
+      valores.push(motoristaId);
+    } else if (!sets.length) {
+      sets.push('motorista_id = ?'); valores.push(motoristaId);
+    }
+  }
   if (!sets.length) throw new ApiError(400, 'Nenhum campo valido informado.');
   if (req.body.valor_original !== undefined && req.body.valor_original !== antes.valor_original && antes.despesa_fixa_id) {
     throw new ApiError(400, 'Esta multa ja virou custo (despesa e conta a pagar): para mudar o valor, volte o status para Aguardando indicacao e marque de novo.');
@@ -127,6 +145,19 @@ router.put('/:id', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspec
   res.json(comDiasRestantes(depois));
 }));
 
+// Motorista = quem levou a multa. Nao muda o status: nada foi enviado ao orgao.
+router.post('/:id/motorista', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspecifica, asyncHandler(async (req, res) => {
+  const antes = db.prepare('SELECT * FROM multas WHERE id = ? AND empresa_id = ?').get(req.params.id, req.empresaId);
+  if (!antes) throw new ApiError(404, 'Multa nao encontrada.');
+  const motoristaId = validarMotorista(req, req.body.motorista_id);
+  db.prepare("UPDATE multas SET motorista_id = ?, condutor_origem = NULL, condutor_fonte = NULL, atualizado_em = datetime('now', '-3 hours') WHERE id = ?")
+    .run(motoristaId, req.params.id);
+  const depois = db.prepare(`${SELECT_LISTA} WHERE m.id = ?`).get(req.params.id);
+  registrarAuditoria({ usuarioId: req.usuario.id, empresaId: req.empresaId, tabela: 'multas', registroId: depois.id, acao: 'UPDATE', antes, depois });
+  res.json(comDiasRestantes(depois));
+}));
+
+// Registrar que a indicacao do condutor foi ENVIADA ao orgao (a excecao; evita a penalidade por nao identificacao).
 router.post('/:id/indicar-condutor', requerAcessoModulo('multas', 'Gerenciar'), exigirEmpresaEspecifica, asyncHandler(async (req, res) => {
   const { motorista_id } = req.body;
   if (!motorista_id) throw new ApiError(400, 'Informe motorista_id.');

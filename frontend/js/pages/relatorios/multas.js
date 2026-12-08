@@ -9,7 +9,7 @@ import { formatarMoeda, formatarDataBr, attachDataMask, parseDataBrParaIso } fro
 import { esc } from '../../html.js';
 
 const STATUS_LABEL = {
-  AguardandoIndicacao: 'Aguardando indicacao', CondutorIndicado: 'Condutor indicado', NaoIndicado: 'Nao indicado (dobrou)',
+  AguardandoIndicacao: 'Em aberto', CondutorIndicado: 'Indicacao enviada', NaoIndicado: 'Nao indicado (dobrou)',
   Paga: 'Paga', Recorrida: 'Recorrida', Cancelada: 'Cancelada',
 };
 const STATUS_BADGE = {
